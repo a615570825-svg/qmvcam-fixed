@@ -283,7 +283,8 @@ static UIStackView *QMStack(NSArray *views) {
 
 - (void)refreshStatus {
     QMState *st = [QMState shared];
-    [st load];
+    // 不要在这里从磁盘重载：按钮/滑杆刚改的内存状态还没被 saveSoon(0.35s) 落盘，
+    // 0.8s 刷新时 load 会用旧值把刚点的操作覆盖回去（表现为点播放/暂停没反应）。
     NSString *lic = [QMLicense shared].statusText;
     NSString *src = st.activePath.lastPathComponent ?: @"未选择";
     _status.text = [NSString stringWithFormat:@"替换:%@  播放:%@  %@\n%@  %@",

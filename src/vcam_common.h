@@ -157,6 +157,7 @@ typedef NS_ENUM(NSInteger, QMLicenseStatus) {
 - (void)reloadMedia;         // 重新解析 activePath
 - (void)restartPlayback;
 - (void)togglePause;
+- (void)applyPaused:(BOOL)paused;   // 只把暂停状态应用到当前帧源，不改共享状态
 /// 原地改写真实相机 CVPixelBuffer 的像素（不新建 sample buffer）
 - (BOOL)processSampleBuffer:(CMSampleBufferRef)sb;
 @end

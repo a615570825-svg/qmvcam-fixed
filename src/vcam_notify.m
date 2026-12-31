@@ -21,7 +21,9 @@ static void QMNotifyCallback(CFNotificationCenterRef center, void *observer, CFS
         [[QMCore shared] invalidate];
         [[QMCore shared] setActive:NO reason:@"media cleared"];
     } else if ([n isEqualToString:@(QMV_NOTIFY_PAUSE)]) {
-        [[QMCore shared] togglePause];
+        QMState *st = [QMState shared];
+        [st load];
+        [[QMCore shared] applyPaused:st.paused];
     } else if ([n isEqualToString:@(QMV_NOTIFY_LIVE)]) {
         QMState *st = [QMState shared];
         [st load];
@@ -70,6 +72,9 @@ void QMStartStatePolling(void) {
             lastPath = path;
             [[QMCore shared] reloadMedia];
         }
+        // 播放/暂停状态也要跨进程同步：UI 在 SpringBoard 进程改的 paused，
+        // 相机进程必须把新值应用到自己的 _src，否则画面会一直停住。
+        [[QMCore shared] applyPaused:st.paused];
     });
     dispatch_resume(gPollTimer);
     QMLog(@"[vcam] State polling timer started");

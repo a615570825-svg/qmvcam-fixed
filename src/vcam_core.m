@@ -164,6 +164,12 @@ NSArray<NSString *> *QMListMedia(NSString *dir, BOOL video) {
     QMLog(@"[vcam][btn] paused -> %d", st.paused);
 }
 
+- (void)applyPaused:(BOOL)paused {
+    @synchronized (self) {
+        _src.paused = paused;
+    }
+}
+
 #pragma mark - 文件监听（98d 同款：inode/mtime/size 变化即重载）
 
 - (void)startWatchingPath:(NSString *)path {
