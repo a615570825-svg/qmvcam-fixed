@@ -54,6 +54,8 @@ NSArray<NSString *> *QMListMedia(NSString *dir, BOOL video) {
     CVPixelBufferRef _prepared;      // 预渲染帧（相机尺寸/格式），每帧复用
     size_t _prepW, _prepH;
     OSType _prepFmt;
+    CVPixelBufferRef _renderBGRA;    // CoreImage 渲染目标（BGRA），再转成相机的 NV12
+    size_t _renW, _renH;
     CVPixelBufferRef _lastFrame;     // 最近一帧源图，饥饿时继续用它
     NSUInteger _lastEditHash;
     double _watchMtime;
@@ -301,6 +303,65 @@ NSArray<NSString *> *QMListMedia(NSString *dir, BOOL video) {
     return YES;
 }
 
+// CoreImage 不能可靠地把画面直接渲染进 420f/420v（会出现纯绿帧）。
+// 先把处理后的 BGRA 帧 Convert 成 NV12（420f=full range，420v=video range）。
+static BOOL QMConvertBGRAtoYUV(CVPixelBufferRef src, CVPixelBufferRef dst, BOOL fullRange) {
+    if (!src || !dst) return NO;
+    size_t w = CVPixelBufferGetWidth(dst), h = CVPixelBufferGetHeight(dst);
+    if (CVPixelBufferGetWidth(src) != w || CVPixelBufferGetHeight(src) != h) return NO;
+    if (CVPixelBufferLockBaseAddress(src, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return NO;
+    if (CVPixelBufferLockBaseAddress(dst, 0) != kCVReturnSuccess) {
+        CVPixelBufferUnlockBaseAddress(src, kCVPixelBufferLock_ReadOnly);
+        return NO;
+    }
+    uint8_t *sp = (uint8_t *)CVPixelBufferGetBaseAddress(src);
+    size_t sbpr = CVPixelBufferGetBytesPerRow(src);
+    uint8_t *yp = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(dst, 0);
+    size_t ybpr = CVPixelBufferGetBytesPerRowOfPlane(dst, 0);
+    uint8_t *uvp = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(dst, 1);
+    size_t uvbpr = CVPixelBufferGetBytesPerRowOfPlane(dst, 1);
+    if (!sp || !yp || !uvp) {
+        CVPixelBufferUnlockBaseAddress(dst, 0);
+        CVPixelBufferUnlockBaseAddress(src, kCVPixelBufferLock_ReadOnly);
+        return NO;
+    }
+    const int yR = fullRange ? 77 : 66, yG = fullRange ? 150 : 129, yB = fullRange ? 29 : 25;
+    const int yAdd = fullRange ? 128 : (128 + (16 << 8));
+    const int cR = fullRange ? -43 : -38, cG = fullRange ? -85 : -74, cB = fullRange ? 128 : 112;
+    const int crR = fullRange ? 128 : 112, crG = fullRange ? -107 : -94, crB = fullRange ? -21 : -18;
+#define QM_CLAMP8(v) ((uint8_t)((v) < 0 ? 0 : ((v) > 255 ? 255 : (v))))
+#define QM_Y(r,g,b) QM_CLAMP8(((yR*(r) + yG*(g) + yB*(b) + yAdd) >> 8))
+    for (size_t y = 0; y < h; y += 2) {
+        uint8_t *s0 = sp + y * sbpr;
+        uint8_t *s1 = (y + 1 < h) ? (sp + (y + 1) * sbpr) : s0;
+        uint8_t *d0 = yp + y * ybpr;
+        uint8_t *d1 = (y + 1 < h) ? (yp + (y + 1) * ybpr) : d0;
+        uint8_t *duv = uvp + (y / 2) * uvbpr;
+        for (size_t x = 0; x < w; x += 2) {
+            size_t x1 = (x + 1 < w) ? x + 1 : x;
+            uint8_t *p00 = s0 + x * 4;  uint8_t *p01 = s0 + x1 * 4;
+            uint8_t *p10 = s1 + x * 4;  uint8_t *p11 = s1 + x1 * 4;
+            // kCVPixelFormatType_32BGRA memory order: B,G,R,A
+            int b00 = p00[0], g00 = p00[1], r00 = p00[2];
+            int b01 = p01[0], g01 = p01[1], r01 = p01[2];
+            int b10 = p10[0], g10 = p10[1], r10 = p10[2];
+            int b11 = p11[0], g11 = p11[1], r11 = p11[2];
+            d0[x] = QM_Y(r00, g00, b00); d0[x1] = QM_Y(r01, g01, b01);
+            d1[x] = QM_Y(r10, g10, b10); d1[x1] = QM_Y(r11, g11, b11);
+            int ra = (r00 + r01 + r10 + r11 + 2) >> 2;
+            int ga = (g00 + g01 + g10 + g11 + 2) >> 2;
+            int ba = (b00 + b01 + b10 + b11 + 2) >> 2;
+            duv[x] = QM_CLAMP8(((cR * ra + cG * ga + cB * ba + 128) >> 8) + 128);
+            duv[x1] = QM_CLAMP8(((crR * ra + crG * ga + crB * ba + 128) >> 8) + 128);
+        }
+    }
+#undef QM_Y
+#undef QM_CLAMP8
+    CVPixelBufferUnlockBaseAddress(dst, 0);
+    CVPixelBufferUnlockBaseAddress(src, kCVPixelBufferLock_ReadOnly);
+    return YES;
+}
+
 // 逐 plane 拷贝（BGRA 与 420f/420v 都覆盖）
 static BOOL QMCopyPixelBuffer(CVPixelBufferRef from, CVPixelBufferRef to) {
     if (!from || !to) return NO;
@@ -418,9 +479,36 @@ static BOOL QMCopyPixelBuffer(CVPixelBufferRef from, CVPixelBufferRef to) {
         }
         if (_prepared) {
             @try {
-                [self _renderFrame:_lastFrame into:_prepared];
-                if ([QMLightState shared].enabled && fmt == kCVPixelFormatType_32BGRA) {
-                    [[QMLighting shared] applyToPixelBuffer:_prepared];
+                BOOL isYUV = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+                              fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+                if (isYUV) {
+                    if (_renderBGRA && (_renW != w || _renH != h)) {
+                        CVPixelBufferRelease(_renderBGRA); _renderBGRA = NULL;
+                    }
+                    if (!_renderBGRA) {
+                        NSDictionary *ra = @{ (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
+                                              (id)kCVPixelBufferMetalCompatibilityKey : @YES };
+                        if (CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA,
+                                                (__bridge CFDictionaryRef)ra, &_renderBGRA) != kCVReturnSuccess) {
+                            _renderBGRA = NULL;
+                        }
+                        _renW = w; _renH = h;
+                    }
+                    if (_renderBGRA) {
+                        [self _renderFrame:_lastFrame into:_renderBGRA];
+                        if ([QMLightState shared].enabled) {
+                            [[QMLighting shared] applyToPixelBuffer:_renderBGRA];
+                        }
+                        BOOL full = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+                        if (!QMConvertBGRAtoYUV(_renderBGRA, _prepared, full)) {
+                            QMLog(@"[vcam] BGRA->NV12 conversion failed");
+                        }
+                    }
+                } else {
+                    [self _renderFrame:_lastFrame into:_prepared];
+                    if ([QMLightState shared].enabled && fmt == kCVPixelFormatType_32BGRA) {
+                        [[QMLighting shared] applyToPixelBuffer:_prepared];
+                    }
                 }
             } @catch (NSException *e) {
                 QMLog(@"[vcam] render exception: %@", e);
