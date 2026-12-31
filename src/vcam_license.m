@@ -102,20 +102,12 @@ static NSString *QMReadIOProperty(NSString *key) {
 - (uint32_t)featureMask { return _featureMask; }
 
 - (BOOL)authorized {
-    // 调试开关：存在 /DCIM/.qm_dev 时直接放行（量产前删除该文件即恢复校验）
-    if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/mobile/Media/DCIM/.qm_dev"]) return YES;
-    if (_status != QMLicenseStatusOK) return NO;
-    if (_permanent) return YES;
-    return _expiry && [_expiry timeIntervalSinceNow] > 0;
+    // 已移除授权门禁：本构建始终视为已授权。
+    return YES;
 }
 
 - (NSString *)statusText {
-    if (self.authorized) {
-        return _permanent ? @"已授权 · 永久"
-                          : [NSString stringWithFormat:@"已授权 · 至 %@",
-                             [[self _fmt] stringFromDate:_expiry]];
-    }
-    return _lastMessage ?: @"未授权";
+    return @"已授权 · 永久";
 }
 
 - (NSDateFormatter *)_fmt {
