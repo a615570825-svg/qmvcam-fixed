@@ -163,6 +163,10 @@ static UIScrollView *QMScroll(UIView *content) {
     sv.translatesAutoresizingMaskIntoConstraints = NO;
     sv.showsVerticalScrollIndicator = YES;
     sv.alwaysBounceVertical = YES;
+    sv.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    // 关键：page 必须关闭 autoresizing 转换，否则其内部约束会与 autoresizing 生成的约束冲突，
+    // 表现为控件重叠、页面高度为 0 或内容溢出面板。
+    content.translatesAutoresizingMaskIntoConstraints = NO;
     [sv addSubview:content];
     [NSLayoutConstraint activateConstraints:@[
         [content.topAnchor constraintEqualToAnchor:sv.contentLayoutGuide.topAnchor],
@@ -293,10 +297,20 @@ static UIStackView *QMStack(NSArray *views) {
 - (UIView *)buildSettings {
     UIView *page = [UIView new];
 
-    _joystick = [[QMJoystick alloc] initWithFrame:CGRectMake(0, 0, 96, 96)];
+    _joystick = [[QMJoystick alloc] initWithFrame:CGRectZero];
     _joystick.translatesAutoresizingMaskIntoConstraints = NO;
-    [_joystick.widthAnchor constraintEqualToConstant:96].active = YES;
-    [_joystick.heightAnchor constraintEqualToConstant:96].active = YES;
+    // 竖向 UIStackView 默认 AlignmentFill，会把子视图拉成整行宽；
+    // 摇杆需要保持 96x96 正方形，所以用外层容器包住并居中。
+    UIView *joyWrap = [UIView new];
+    joyWrap.translatesAutoresizingMaskIntoConstraints = NO;
+    [joyWrap addSubview:_joystick];
+    [NSLayoutConstraint activateConstraints:@[
+        [joyWrap.heightAnchor constraintEqualToConstant:96],
+        [_joystick.widthAnchor constraintEqualToConstant:96],
+        [_joystick.heightAnchor constraintEqualToConstant:96],
+        [_joystick.centerXAnchor constraintEqualToAnchor:joyWrap.centerXAnchor],
+        [_joystick.centerYAnchor constraintEqualToAnchor:joyWrap.centerYAnchor],
+    ]];
     __weak typeof(self) w = self;
     _joystick.onChange = ^(CGFloat nx, CGFloat ny) {
         QMState *st = [QMState shared];
@@ -322,6 +336,11 @@ static UIStackView *QMStack(NSArray *views) {
     btnRow2.axis = UILayoutConstraintAxisHorizontal;
     btnRow2.distribution = UIStackViewDistributionFillEqually;
     btnRow2.spacing = 8;
+    // 这三个是直接 add 到 page 的，不是 stack 的 arrangedSubviews，
+    // 必须自行关闭 translatesAutoresizingMaskIntoConstraints。
+    btnRow1.translatesAutoresizingMaskIntoConstraints = NO;
+    btnRow2.translatesAutoresizingMaskIntoConstraints = NO;
+    _liveSw.translatesAutoresizingMaskIntoConstraints = NO;
 
     // 98d 同款六键：上/下/左/右/放大/缩小
     NSArray *keys = @[
@@ -344,7 +363,7 @@ static UIStackView *QMStack(NSArray *views) {
     _gam = QMSlider(self, @selector(colorChanged:)); _gam.minimumValue = 0.5;  _gam.maximumValue = 2.0;
 
     UIStackView *stack = QMStack(@[
-        _joystick,
+        joyWrap,
         keyRow,
         QMStack(@[QMLabel(@"亮度", 12), _bri]),
         QMStack(@[QMLabel(@"对比", 12), _con]),
@@ -366,12 +385,15 @@ static UIStackView *QMStack(NSArray *views) {
         [_liveSw.centerYAnchor constraintEqualToAnchor:btnRow1.centerYAnchor],
 
         [btnRow1.leadingAnchor constraintEqualToAnchor:page.leadingAnchor],
-        [btnRow1.trailingAnchor constraintEqualToAnchor:page.trailingAnchor],
+        [btnRow1.trailingAnchor constraintEqualToAnchor:_liveSw.leadingAnchor constant:-8],
         [btnRow1.topAnchor constraintEqualToAnchor:stack.bottomAnchor constant:10],
 
         [btnRow2.leadingAnchor constraintEqualToAnchor:page.leadingAnchor],
         [btnRow2.trailingAnchor constraintEqualToAnchor:page.trailingAnchor],
         [btnRow2.topAnchor constraintEqualToAnchor:btnRow1.bottomAnchor constant:8],
+        // 必须给 content 一个确定的底部，UIScrollView 才能算出 contentSize；
+        // 否则页面高度不确定，Auto Layout 会压缩/重叠子视图。
+        [btnRow2.bottomAnchor constraintEqualToAnchor:page.bottomAnchor constant:-4],
     ]];
     return page;
 }
@@ -413,6 +435,7 @@ static UIStackView *QMStack(NSArray *views) {
         [stack.leadingAnchor constraintEqualToAnchor:page.leadingAnchor],
         [stack.trailingAnchor constraintEqualToAnchor:page.trailingAnchor],
         [stack.topAnchor constraintEqualToAnchor:page.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:page.bottomAnchor],
     ]];
     return page;
 }
@@ -456,6 +479,7 @@ static UIStackView *QMStack(NSArray *views) {
         [stack.leadingAnchor constraintEqualToAnchor:page.leadingAnchor],
         [stack.trailingAnchor constraintEqualToAnchor:page.trailingAnchor],
         [stack.topAnchor constraintEqualToAnchor:page.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:page.bottomAnchor],
     ]];
     return page;
 }
