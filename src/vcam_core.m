@@ -243,10 +243,22 @@ NSArray<NSString *> *QMListMedia(NSString *dir, BOOL video) {
     size_t dw = CVPixelBufferGetWidth(dst), dh = CVPixelBufferGetHeight(dst);
     size_t sw = CVPixelBufferGetWidth(src), sh = CVPixelBufferGetHeight(src);
     if (!sw || !sh) return NO;
+    static int sRenderLogs = 0;
+    BOOL rlog = (sRenderLogs < 3);
+    if (rlog) {
+        QMBeacon(@"RENDER start src=%zux%zu dst=%zux%zu dfmt=%c%c%c%c", sw, sh, dw, dh,
+                 (char)((CVPixelBufferGetPixelFormatType(dst) >> 24) & 0xff),
+                 (char)((CVPixelBufferGetPixelFormatType(dst) >> 16) & 0xff),
+                 (char)((CVPixelBufferGetPixelFormatType(dst) >> 8) & 0xff),
+                 (char)(CVPixelBufferGetPixelFormatType(dst) & 0xff));
+    }
 
     CIImage *img = [CIImage imageWithCVPixelBuffer:src
                                           options:@{ kCIImageColorSpace : (id)[NSNull null] }];
-    if (!img) return NO;
+    if (!img) {
+        if (rlog) QMBeacon(@"RENDER img=nil");
+        return NO;
+    }
 
     // 1) 旋转
     NSInteger rot = st.rotation % 360;
@@ -300,6 +312,20 @@ NSArray<NSString *> *QMListMedia(NSString *dir, BOOL video) {
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     [_ci render:img toCVPixelBuffer:dst bounds:outRect colorSpace:cs];
     CGColorSpaceRelease(cs);
+    if (rlog) {
+        CVPixelBufferLockBaseAddress(dst, kCVPixelBufferLock_ReadOnly);
+        uint8_t *p = (uint8_t *)CVPixelBufferGetBaseAddress(dst);
+        size_t bpr = CVPixelBufferGetBytesPerRow(dst);
+        size_t mx = dw / 2, my = dh / 2;
+        if (p) {
+            uint8_t *q = p + my * bpr + mx * 4;
+            QMBeacon(@"RENDER done ext=%.0fx%.0f center=%02x%02x%02x%02x", ext.size.width, ext.size.height, q[0], q[1], q[2], q[3]);
+        } else {
+            QMBeacon(@"RENDER done but center base NULL");
+        }
+        CVPixelBufferUnlockBaseAddress(dst, kCVPixelBufferLock_ReadOnly);
+        sRenderLogs++;
+    }
     return YES;
 }
 
@@ -357,6 +383,16 @@ static BOOL QMConvertBGRAtoYUV(CVPixelBufferRef src, CVPixelBufferRef dst, BOOL 
     }
 #undef QM_Y
 #undef QM_CLAMP8
+    static int sConvLogs = 0;
+    if (sConvLogs < 3) {
+        size_t mx = w / 2, my = h / 2;
+        uint8_t *p = sp + my * sbpr + mx * 4;
+        size_t yy = (my & ~(size_t)1), xx = (mx & ~(size_t)1);
+        QMBeacon(@"CONV done %zux%zu full=%d srcC=%02x%02x%02x%02x y=%02x uv=%02x%02x", w, h, fullRange,
+                 p[0], p[1], p[2], p[3], yp[yy * ybpr + xx],
+                 uvp[(yy / 2) * uvbpr + xx], uvp[(yy / 2) * uvbpr + xx + 1]);
+        sConvLogs++;
+    }
     CVPixelBufferUnlockBaseAddress(dst, 0);
     CVPixelBufferUnlockBaseAddress(src, kCVPixelBufferLock_ReadOnly);
     return YES;
