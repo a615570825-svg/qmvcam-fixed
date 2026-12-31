@@ -506,6 +506,8 @@ static UIStackView *QMStack(NSArray *views) {
 - (void)liveChanged:(UISwitch *)sw {
     QMState *st = [QMState shared];
     st.live = sw.isOn;
+    // 立即落盘：QMCore reloadMedia 会先 [st load]，若不先保存会把刚切换的 live 用旧盘值覆盖。
+    [st save];
     if (sw.isOn) [[QMCore shared] setActive:YES reason:@"ui toggle"];
     else [[QMCore shared] setActive:NO reason:@"ui toggle"];
     [self refreshStatus];
@@ -641,6 +643,8 @@ static UIStackView *QMStack(NSArray *views) {
             st.mediaKind = (self->_pendingKind == 0) ? @"image" : @"video";
             st.slotIndex = self->_pendingSlot;
             st.activePath = dst;
+            // 先同步写盘，QMCore reloadMedia 内部的 [st load] 才不会用旧 activePath 覆盖本次选择。
+            [st save];
             [[QMCore shared] reloadMedia];
             [self refreshStatus];
         });
