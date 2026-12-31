@@ -94,13 +94,20 @@ static void qm_emit_hook(id self, SEL _cmd, CMSampleBufferRef sb) {
         QMBeacon(@"EMIT enter %@ orig=%p", NSStringFromClass(object_getClass(self)), (void *)orig);
         sEnterLogs++;
     }
-    // 子类 override 且内部再调 super 时，只处理一次顶层调用。
+    // 同一条 sampleBuffer 会依次经过 source/crossover/fanout/... 多个 BWNodeOutput。
+    // 只在最外层调用处理一次，并且必须在 orig 调用链返回后才清除标记；
+    // 旧写法先减深度再调 orig，导致整条链每个节点都重复渲染/写回。
     if (gEmitDepth == 0) {
-        gEmitDepth++;
-        @try { [[QMCore shared] processSampleBuffer:sb]; }
-        @finally { gEmitDepth--; }
+        gEmitDepth = 1;
+        @try {
+            [[QMCore shared] processSampleBuffer:sb];
+            if (orig) orig(self, _cmd, sb);
+        } @finally {
+            gEmitDepth = 0;
+        }
+    } else if (orig) {
+        orig(self, _cmd, sb);
     }
-    if (orig) orig(self, _cmd, sb);
 }
 
 static void qm_render_hook_generic(id self, SEL _cmd, CMSampleBufferRef sb, id input, QMRenderFn orig) {

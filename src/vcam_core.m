@@ -309,8 +309,15 @@ static BOOL QMCopyPixelBuffer(CVPixelBufferRef from, CVPixelBufferRef to) {
     if (fw != tw || fh != th) return NO;
     if (CVPixelBufferGetPixelFormatType(from) != CVPixelBufferGetPixelFormatType(to)) return NO;
 
-    CVPixelBufferLockBaseAddress(from, kCVPixelBufferLock_ReadOnly);
-    CVPixelBufferLockBaseAddress(to, 0);
+    // 相机进程里同一个 buffer 可能被不同队列并发处理；锁失败或 plane 不可映射时
+    // 必须放弃这一帧而不是拿 NULL/失效指针去 memmove（会直接 SIGSEGV 重启 mediaserverd）。
+    CVReturn r1 = CVPixelBufferLockBaseAddress(from, kCVPixelBufferLock_ReadOnly);
+    if (r1 != kCVReturnSuccess) return NO;
+    CVReturn r2 = CVPixelBufferLockBaseAddress(to, 0);
+    if (r2 != kCVReturnSuccess) {
+        CVPixelBufferUnlockBaseAddress(from, kCVPixelBufferLock_ReadOnly);
+        return NO;
+    }
     BOOL ok = YES;
     size_t planes = CVPixelBufferIsPlanar(from) ? CVPixelBufferGetPlaneCount(from) : 1;
     for (size_t p = 0; p < planes; p++) {
@@ -318,6 +325,7 @@ static BOOL QMCopyPixelBuffer(CVPixelBufferRef from, CVPixelBufferRef to) {
                                                : CVPixelBufferGetBaseAddress(from);
         void *db = CVPixelBufferIsPlanar(to) ? CVPixelBufferGetBaseAddressOfPlane(to, p)
                                              : CVPixelBufferGetBaseAddress(to);
+        if (!sb || !db) { ok = NO; break; }
         size_t srow = CVPixelBufferIsPlanar(from) ? CVPixelBufferGetBytesPerRowOfPlane(from, p)
                                                   : CVPixelBufferGetBytesPerRow(from);
         size_t drow = CVPixelBufferIsPlanar(to) ? CVPixelBufferGetBytesPerRowOfPlane(to, p)
@@ -337,6 +345,14 @@ static BOOL QMCopyPixelBuffer(CVPixelBufferRef from, CVPixelBufferRef to) {
 #pragma mark - hook entry
 
 - (BOOL)processSampleBuffer:(CMSampleBufferRef)sb {
+    // 预览、拍照、多流可能来自不同线程；_prepared/_lastFrame/_src 不是线程安全的，
+    // 串行化整个帧处理，避免一个线程释放重建 _prepared 时另一个线程仍在 memmove。
+    @synchronized (self) {
+        return [self _processSampleBufferLocked:sb];
+    }
+}
+
+- (BOOL)_processSampleBufferLocked:(CMSampleBufferRef)sb {
     if (!sb) return NO;
     static int sProcCalls = 0;
     int call = ++sProcCalls;
