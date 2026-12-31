@@ -613,12 +613,29 @@ static UIStackView *QMStack(NSArray *views) {
 
     NSString *uti = (_pendingKind == 0) ? @"public.image" : @"public.movie";
     [prov loadFileRepresentationForTypeIdentifier:uti completionHandler:^(NSURL *url, NSError *err) {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        BOOL ok = NO;
+        NSError *e2 = err;
         if (url) {
-            [[NSFileManager defaultManager] removeItemAtPath:dst error:nil];
-            NSError *e2 = nil;
-            [[NSFileManager defaultManager] copyItemAtURL:url toURL:[NSURL fileURLWithPath:dst] error:&e2];
-            if (e2) QMLog(@"[vcam] copy failed: %@", e2);
+            [fm removeItemAtPath:dst error:nil];
+            e2 = nil;
+            ok = [fm copyItemAtURL:url toURL:[NSURL fileURLWithPath:dst] error:&e2];
         }
+        unsigned long long fsz = 0;
+        if (ok) {
+            NSDictionary *attr = [fm attributesOfItemAtPath:dst error:nil];
+            fsz = [attr[NSFileSize] unsignedLongLongValue];
+            if (fsz == 0) ok = NO;
+        }
+        if (!ok) {
+            // 关键修复：复制失败时绝不把不存在的目标路径写进 activePath，
+            // 否则面板显示文件名但相机进程根本读不到素材。
+            QMLog(@"[vcam] picker copy failed (%@ -> %@): %@", url.lastPathComponent, dst, e2);
+            QMBeacon(@"PICK FAIL kind=%ld slot=%ld dst=%@ err=%@", (long)self->_pendingKind, (long)self->_pendingSlot, dst.lastPathComponent, e2 ?: @"nil-url-or-empty");
+            dispatch_async(dispatch_get_main_queue(), ^{ [self refreshStatus]; });
+            return;
+        }
+        QMBeacon(@"PICK OK kind=%ld slot=%ld file=%@ bytes=%llu", (long)self->_pendingKind, (long)self->_pendingSlot, dst.lastPathComponent, fsz);
         dispatch_async(dispatch_get_main_queue(), ^{
             QMState *st = [QMState shared];
             st.mediaKind = (self->_pendingKind == 0) ? @"image" : @"video";

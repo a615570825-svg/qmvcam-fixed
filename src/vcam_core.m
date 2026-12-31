@@ -135,6 +135,7 @@ NSArray<NSString *> *QMListMedia(NSString *dir, BOOL video) {
     }
     if (!path) {
         QMLog(@"[vcam] No media file found; real camera kept");
+        QMBeacon(@"NO MEDIA kind=%@ activePath=%@", kind, st.activePath.lastPathComponent ?: @"nil");
         return;
     }
     // 同路径同 kind 且已在播放 → 不动
@@ -144,6 +145,7 @@ NSArray<NSString *> *QMListMedia(NSString *dir, BOOL video) {
     }
     [_src stop];
     QMLog(@"[vcam] Loading %@: %@", kind, path);
+    QMBeacon(@"MEDIA load kind=%@ file=%@", kind, path.lastPathComponent);
     _src = [[QMFrameSource alloc] initWithPath:path kind:kind];
     _src.paused = st.paused;
     [_src start];
@@ -336,9 +338,21 @@ static BOOL QMCopyPixelBuffer(CVPixelBufferRef from, CVPixelBufferRef to) {
 
 - (BOOL)processSampleBuffer:(CMSampleBufferRef)sb {
     if (!sb) return NO;
-    if (![self isActive]) return NO;
+    static int sProcCalls = 0;
+    int call = ++sProcCalls;
+    if (call <= 4) QMBeacon(@"PROC #%d enter", call);
+    if (![self isActive]) {
+        if (call <= 4) QMBeacon(@"PROC #%d return: inactive", call);
+        return NO;
+    }
     QMState *st = [QMState shared];
-    if (!st.live) return NO;
+    if (!st.live) {
+        if (call <= 4) QMBeacon(@"PROC #%d return: live=0", call);
+        return NO;
+    }
+    if (call <= 4) {
+        QMBeacon(@"PROC #%d active=1 live=1 paused=%d src=%d", call, st.paused, _src != NULL);
+    }
     if (!_src) {
         // 不要在相机线程里开 AVAsset（会卡管线）：异步加载，本帧放行真画面
         static BOOL sLoading = NO;
@@ -370,7 +384,10 @@ static BOOL QMCopyPixelBuffer(CVPixelBufferRef from, CVPixelBufferRef to) {
         if (_lastFrame) CVPixelBufferRelease(_lastFrame);
         _lastFrame = frame;              // 持有：下一帧没有新图时继续用它
     }
-    if (!_lastFrame) return NO;          // 仅最前面几帧会放行真画面
+    if (!_lastFrame) {                   // 仅最前面几帧会放行真画面
+        if (call <= 4) QMBeacon(@"PROC #%d no frame yet", call);
+        return NO;
+    }
 
     NSUInteger eh = [self editHash];
     BOOL needRender = (!_prepared) || (_prepW != w) || (_prepH != h) || (_prepFmt != fmt) ||
@@ -395,8 +412,17 @@ static BOOL QMCopyPixelBuffer(CVPixelBufferRef from, CVPixelBufferRef to) {
         }
         _lastEditHash = eh;
     }
-    if (!_prepared) return NO;
-    return QMCopyPixelBuffer(_prepared, cam);   // 每帧都写：绝不回退真实画面
+    if (!_prepared) {
+        if (call <= 4) QMBeacon(@"PROC #%d no prepared buffer", call);
+        return NO;
+    }
+    BOOL copied = QMCopyPixelBuffer(_prepared, cam);   // 每帧都写：绝不回退真实画面
+    if (call <= 4) {
+        QMBeacon(@"PROC #%d copy=%d fmt=%c%c%c%c %zux%zu", call, copied,
+                 (char)((fmt >> 24) & 0xff), (char)((fmt >> 16) & 0xff),
+                 (char)((fmt >> 8) & 0xff), (char)(fmt & 0xff), w, h);
+    }
+    return copied;
 }
 
 - (NSUInteger)editHash {

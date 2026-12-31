@@ -62,6 +62,8 @@ static QMNoArgFn  orig_payload = NULL;
 static QMThreeArgFn orig_mscs_init = NULL;
 
 static NSMutableSet<NSString *> *gHookedSelectors = nil;
+static NSMutableDictionary<NSString *, NSValue *> *gEmitOrigByClass = nil;
+static _Thread_local int gEmitDepth = 0;
 
 static void QMReplace(Class cls, SEL sel, IMP newIMP, IMP *outOld, const char *tag) {
     if (!cls || !sel) return;
@@ -80,8 +82,25 @@ static void QMReplace(Class cls, SEL sel, IMP newIMP, IMP *outOld, const char *t
 #pragma mark - 帧替换 hook
 
 static void qm_emit_hook(id self, SEL _cmd, CMSampleBufferRef sb) {
-    [[QMCore shared] processSampleBuffer:sb];
-    if (orig_emit) orig_emit(self, _cmd, sb);
+    // 找到这个对象所在类（或最近父类）被 hook 前的原始 IMP。
+    QMEmitFn orig = NULL;
+    for (Class c = object_getClass(self); c; c = class_getSuperclass(c)) {
+        NSValue *v = gEmitOrigByClass[NSStringFromClass(c)];
+        if (v) { orig = (QMEmitFn)[v pointerValue]; break; }
+    }
+    if (!orig) orig = orig_emit;
+    static int sEnterLogs = 0;
+    if (sEnterLogs < 3) {
+        QMBeacon(@"EMIT enter %@ orig=%p", NSStringFromClass(object_getClass(self)), (void *)orig);
+        sEnterLogs++;
+    }
+    // 子类 override 且内部再调 super 时，只处理一次顶层调用。
+    if (gEmitDepth == 0) {
+        gEmitDepth++;
+        @try { [[QMCore shared] processSampleBuffer:sb]; }
+        @finally { gEmitDepth--; }
+    }
+    if (orig) orig(self, _cmd, sb);
 }
 
 static void qm_render_hook_generic(id self, SEL _cmd, CMSampleBufferRef sb, id input, QMRenderFn orig) {
@@ -192,6 +211,7 @@ static void QMHookAllPositionClasses(void) {
 
 void QMInstallMediaServerHooks(void) {
     gHookedSelectors = [NSMutableSet set];
+    gEmitOrigByClass = [NSMutableDictionary dictionary];
 
     Class c;
 
@@ -199,7 +219,9 @@ void QMInstallMediaServerHooks(void) {
     Class nodeOutput = objc_getClass("BWNodeOutput");
     if (nodeOutput) {
         QMReplace(nodeOutput, @selector(emitSampleBuffer:), (IMP)qm_emit_hook, (IMP *)&orig_emit, "BWNodeOutput");
-        // 顺带扫一遍子类：有的机型只在子类上实现
+        if (orig_emit) gEmitOrigByClass[@"BWNodeOutput"] = [NSValue valueWithPointer:(void *)orig_emit];
+        // 关键修复：真正给“直接 override 了 emitSampleBuffer:”的子类也装 hook。
+        // 旧代码只统计了 extra 数量，没有调用 QMReplace，日志写 installed 但实际没装。
         int count = objc_getClassList(NULL, 0);
         if (count > 0) {
             Class *cs = (Class *)malloc(sizeof(Class) * count);
@@ -212,10 +234,25 @@ void QMInstallMediaServerHooks(void) {
                 BOOL derived = NO;
                 while (s) { if (s == nodeOutput) { derived = YES; break; } s = class_getSuperclass(s); }
                 if (!derived) continue;
-                if (class_getInstanceMethod(k, @selector(emitSampleBuffer:))) extra++;
+                unsigned int mc = 0;
+                Method *ml = class_copyMethodList(k, &mc);
+                BOOL direct = NO;
+                for (unsigned int j = 0; j < mc; j++) {
+                    if (sel_isEqual(method_getName(ml[j]), @selector(emitSampleBuffer:))) { direct = YES; break; }
+                }
+                if (ml) free(ml);
+                if (!direct) continue;
+                IMP old = NULL;
+                QMHookMessage(k, @selector(emitSampleBuffer:), (IMP)qm_emit_hook, &old);
+                if (old) {
+                    gEmitOrigByClass[NSStringFromClass(k)] = [NSValue valueWithPointer:(void *)old];
+                    extra++;
+                    QMLog(@"[vcam] hooked subclass -[%s emitSampleBuffer:]", class_getName(k));
+                }
             }
             free(cs);
             QMLog(@"[vcam] BWNodeOutput subclass emit hooks installed: %d", extra);
+            QMBeacon(@"HOOKS emit subclasses=%d base=%d", extra, orig_emit != NULL);
         }
     } else {
         QMLog(@"[vcam] BWNodeOutput not found");
@@ -267,4 +304,5 @@ void QMInstallMediaServerHooks(void) {
     }
 
     QMLog(@"[vcam] MediaServerd hooks initialized (%lu)", (unsigned long)gHookedSelectors.count);
+    QMBeacon(@"HOOKS DONE selectors=%lu", (unsigned long)gHookedSelectors.count);
 }
