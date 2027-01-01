@@ -104,7 +104,6 @@ __attribute__((constructor)) static void QMInit(void) {
                 QMBeacon(@"SPRINGBOARD branch");
                 @try {
                     QMInstallSpringBoardHooks();
-                    QMStartStatePolling();
                 } @catch (NSException *e) {
                     QMLog(@"[vcam] SpringBoard hooks exception: %@", e);
                     QMBeacon(@"SPRINGBOARD EXCEPTION: %@", e.reason);
