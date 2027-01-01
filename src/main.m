@@ -78,12 +78,15 @@ __attribute__((constructor)) static void QMInit(void) {
             BOOL hasFigDevice  = QMHasClass("BWFigVideoCaptureDevice");
             BOOL hasMSCSN      = QMHasClass("BWMultiStreamCameraSourceNode");
             BOOL cameraHost    = hasNodeOutput || hasGraph || hasFigConfig || hasMSCSN;
+            BOOL isSpringBoard = [proc isEqualToString:@"SpringBoard"];
 
             QMBeacon(@"CLASSES nodeOutput=%d graph=%d figConfig=%d figDevice=%d mscsn=%d",
                      hasNodeOutput, hasGraph, hasFigConfig, hasFigDevice, hasMSCSN);
 
 #if !QMV_PROBE_ONLY
-            if (cameraHost) {
+            // SpringBoard 只是 UI 进程：虽然也能看到这些相机类，但绝不能在那里装相机 hook
+            // 或启动 QMCore 解码循环，否则会白白多跑一路视频解码（旧版本每 0.3s 重开一次 AVAssetReader）。
+            if (cameraHost && !isSpringBoard) {
                 @try {
                     QMStartStatePolling();
                     QMInstallMediaServerHooks();
@@ -97,7 +100,7 @@ __attribute__((constructor)) static void QMInit(void) {
                 }
             }
 
-            if ([proc isEqualToString:@"SpringBoard"]) {
+            if (isSpringBoard) {
                 QMBeacon(@"SPRINGBOARD branch");
                 @try {
                     QMInstallSpringBoardHooks();
@@ -108,7 +111,7 @@ __attribute__((constructor)) static void QMInit(void) {
                 }
             }
 
-            if (!cameraHost && ![proc isEqualToString:@"SpringBoard"]) {
+            if (!cameraHost && !isSpringBoard) {
                 QMBeacon(@"passive process, no-op");
             }
 #endif

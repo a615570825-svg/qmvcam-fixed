@@ -56,6 +56,7 @@ NSArray<NSString *> *QMListMedia(NSString *dir, BOOL video) {
     OSType _prepFmt;
     CVPixelBufferRef _renderBGRA;    // CoreImage 渲染目标（BGRA），再转成相机的 NV12
     size_t _renW, _renH;
+    VTPixelTransferSessionRef _vtSession;   // 硬件 BGRA -> 420f/420v（比 CPU 转换快得多）
     CVPixelBufferRef _lastFrame;     // 最近一帧源图，饥饿时继续用它
     NSUInteger _lastEditHash;
     double _watchMtime;
@@ -535,9 +536,25 @@ static BOOL QMCopyPixelBuffer(CVPixelBufferRef from, CVPixelBufferRef to) {
                         if ([QMLightState shared].enabled) {
                             [[QMLighting shared] applyToPixelBuffer:_renderBGRA];
                         }
-                        BOOL full = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
-                        if (!QMConvertBGRAtoYUV(_renderBGRA, _prepared, full)) {
-                            QMLog(@"[vcam] BGRA->NV12 conversion failed");
+                        BOOL converted = NO;
+                        if (!_vtSession) {
+                            VTPixelTransferSessionCreate(kCFAllocatorDefault, &_vtSession);
+                        }
+                        if (_vtSession) {
+                            OSStatus vts = VTPixelTransferSessionTransferImage(_vtSession, _renderBGRA, _prepared);
+                            if (vts == noErr) converted = YES;
+                            static int sVtLogs = 0;
+                            if (sVtLogs < 3) {
+                                QMBeacon(@"VT transfer status=%d", (int)vts);
+                                sVtLogs++;
+                            }
+                        }
+                        if (!converted) {
+                            // 硬件转换不可用时回退到 BT.601 CPU 转换
+                            BOOL full = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+                            if (!QMConvertBGRAtoYUV(_renderBGRA, _prepared, full)) {
+                                QMLog(@"[vcam] BGRA->NV12 conversion failed");
+                            }
                         }
                     }
                 } else {
